@@ -1,10 +1,12 @@
-import subprocess
-import httpx
-from typing import Optional, List
-from .models import OllamaResponse, EmbeddingResponse
-from .exceptions import OllamaAPIError, OllamaConnectionError
 import json
+import subprocess
+from typing import List, Optional
+
+import httpx
 from yaspin import yaspin
+
+from .exceptions import OllamaAPIError, OllamaConnectionError
+from .models import EmbeddingResponse, OllamaResponse
 
 
 class CamelClient:
@@ -263,3 +265,37 @@ class CamelClient:
     def __exit__(self, exc_type, exc_value, traceback):
         """Exit context manager and close HTTP client."""
         self.close()
+
+    def chat_with_tools(
+        self, messages: list, tools: Optional[list] = None
+    ) -> OllamaResponse:
+        """
+        Chat with tool/function calling support (uses /api/chat endpoint).
+
+        Args:
+            messages (list): List of message dicts with 'role' and 'content'.
+            tools (list, optional): Tool definitions for function calling.
+
+        Returns:
+            OllamaResponse: Response with potential tool_calls in raw data.
+        """
+        payload = {"model": self.model, "messages": messages, "stream": False}
+
+        if tools:
+            payload["tools"] = tools
+
+        try:
+            r = self.client.post("/api/chat", json=payload)
+            r.raise_for_status()
+            data = r.json()
+
+            # Extract text from message content
+            message = data.get("message", {})
+            text = message.get("content", "")
+
+            return OllamaResponse(text=text, raw=data)
+
+        except httpx.RequestError as e:
+            raise OllamaConnectionError(f"Failed to connect to Ollama: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise OllamaAPIError(e.response.text) from e
