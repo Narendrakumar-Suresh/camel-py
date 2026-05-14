@@ -20,24 +20,29 @@ class Agent:
         full_prompt = f"{system_prompt}\n\nUser: {prompt}"
 
         response = self.client.chat(full_prompt)
-        output = response.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        output = response.text.strip()
+        
+        start_idx = output.find('{')
+        end_idx = output.rfind('}')
 
-        try:
-            tool_call = json.loads(output)
-            tool_name = tool_call.get("tool")
-            args = tool_call.get("arguments", {})
+        if start_idx != -1 and end_idx != -1:
+            json_str = output[start_idx:end_idx+1]
+            try:
+                tool_call = json.loads(json_str)
+                tool_name = tool_call.get("tool")
+                args = tool_call.get("arguments", {})
 
-            if tool_name and tool_name in self.tools:
-                try:
-                    result = self.tools[tool_name].run(args)
-                except Exception as e:
-                    return self.client.chat(f"{prompt}\n\nError using tool: {e}").text
+                if tool_name and tool_name in self.tools:
+                    try:
+                        result = self.tools[tool_name].run(args)
+                    except Exception as e:
+                        return self.client.chat(f"{prompt}\n\nError using tool: {e}").text
 
-                final_prompt = f"{prompt}\n\nTool '{tool_name}' returned: {result}\n\nProvide a natural language response beased on this information."
+                    final_prompt = f"{prompt}\n\nTool '{tool_name}' returned: {result}\n\nProvide a natural language response based on this information."
 
-                return self.client.chat(final_prompt).text
+                    return self.client.chat(final_prompt).text
 
-        except json.JSONDecodeError:
-            pass
+            except json.JSONDecodeError:
+                pass
         
         return output
