@@ -1,5 +1,5 @@
+import json
 from camel.tools import Tool
-
 
 class Agent:
     def __init__(self, client, tools: list[Tool]):
@@ -7,44 +7,37 @@ class Agent:
         self.tools = {t.name: t for t in tools}
         self.user_model = client.model
 
+    def _create_tool_prompt(self) -> str:
+        prompt = "You have access to the following tools:\n"
+        for tool in self.tools.values():
+            prompt += f"- {tool.name}: {tool.description}. Arguments: {tool.schema}\n"
+        prompt += "\nTo use a tool, reply ONLY with a JSON object in this exact format: {\"tool\": \"tool_name\", \"arguments\": {\"arg1\": \"value\"}}. Do not add any other text."
+        prompt += "If you do not need a tool, reply normally with plain text."
+        return prompt
+
     def run(self, prompt: str):
-        ollama_tools = [self._tool_to_ollama(t) for t in self.tools.values()]
-        messages = [{"role": "user", "content": prompt}]
+        system_prompt = self._create_tool_prompt()
+        full_prompt = f"{system_prompt}\n\nUser: {prompt}"
 
-        self.client.model = "functiongemma:270m"
-        response = self.client.chat_with_tools(messages, tools=ollama_tools)
+        response = self.client.chat(full_prompt)
+        output = response.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
 
-        tool_calls = response.raw.get("message", {}).get("tool_calls", [])
+        try:
+            tool_call = json.loads(output)
+            tool_name = tool_call.get("tool")
+            args = tool_call.get("arguments", {})
 
-        if tool_calls:
-            tool_call = tool_calls[0]
-            tool_name = tool_call["function"]["name"]
-            args = tool_call["function"]["arguments"]
+            if tool_name and tool_name in self.tools:
+                try:
+                    result = self.tools[tool_name].run(args)
+                except Exception as e:
+                    return self.client.chat(f"{prompt}\n\nError using tool: {e}").text
 
-            if not tool_name or tool_name not in self.tools:
-                self.client.model = self.user_model
-                return self.client.chat(prompt).text
+                final_prompt = f"{prompt}\n\nTool '{tool_name}' returned: {result}\n\nProvide a natural language response beased on this information."
 
-            try:
-                result = self.tools[tool_name].run(args)
-            except Exception as e:
-                self.client.model = self.user_model
-                return self.client.chat(f"{prompt}\n\nError using tool: {e}").text
+                return self.client.chat(final_prompt).text
 
-            self.client.model = self.user_model
-            final_prompt = f"{prompt}\n\nTool '{tool_name}' returned: {result}\n\nProvide a natural response."
-            final = self.client.chat(final_prompt)
-            return final.text
-
-        self.client.model = self.user_model
-        return self.client.chat(prompt).text
-
-    def _tool_to_ollama(self, tool: Tool):
-        return {
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.schema,
-            },
-        }
+        except json.JSONDecodeError:
+            pass
+        
+        return output
